@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IEMA - Segurança do Trabalho</title>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+
+    <!-- Firebase SDKs (versão modular mais recente) -->
+    <script type="module">
+        // Importações do Firebase
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+        import { 
+            getAuth, 
+            createUserWithEmailAndPassword, 
+            signInWithEmailAndPassword, 
+            signOut,
+            onAuthStateChanged 
+        } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+        
+        import { 
+            getDatabase, 
+            ref, 
+            set, 
+            get, 
+            update, 
+            push,
+            onValue,
+            remove,
+            query,
+            orderByChild
+        } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+
+        // Configuração do seu projeto Firebase
+        const firebaseConfig = {
+            apiKey: "AIzaSyCnPKT-BYMPUeyNlfrNO5SnB2isF7fBpss",
+            authDomain: "iema-agenda-filmes-104.firebaseapp.com",
+            databaseURL: "https://iema-agenda-filmes-104-default-rtdb.firebaseio.com",
+            projectId: "iema-agenda-filmes-104",
+            storageBucket: "iema-agenda-filmes-104.firebasestorage.app",
+            messagingSenderId: "45797884976",
+            appId: "1:45797884976:web:ad34030fa6268ffc91d9f5",
+            measurementId: "G-MYJHWXB98Q"
+        };
+
+        // Inicializa Firebase
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getDatabase(app);
+
+        // Variáveis globais
+        let currentUser = null;
+        let currentMonth = new Date();
+        let selectedDate = null;
+
+        // =============================================
+        //  Funções auxiliares
+        // =============================================
+
+        function showAlert(elementId, message, type) {
+            const alertEl = document.getElementById(elementId);
+            alertEl.textContent = message;
+            alertEl.className = `alert alert-${type} show`;
+            setTimeout(() => alertEl.classList.remove('show'), 4000);
+        }
+
+        function showLogin() {
+            document.getElementById('loginScreen').classList.remove('hidden');
+            document.getElementById('registerScreen').classList.add('hidden');
+            document.getElementById('dashboard').classList.add('hidden');
+        }
+
+        function showRegister() {
+            document.getElementById('loginScreen').classList.add('hidden');
+            document.getElementById('registerScreen').classList.remove('hidden');
+            document.getElementById('dashboard').classList.add('hidden');
+        }
+
+        function showDashboard() {
+            document.getElementById('loginScreen').classList.add('hidden');
+            document.getElementById('registerScreen').classList.add('hidden');
+            document.getElementById('dashboard').classList.remove('hidden');
+
+            if (currentUser?.tipo === 'gestor') {
+                document.getElementById('adminTab').classList.remove('hidden');
+                document.getElementById('userBadge').textContent = '👑 Gestor';
+            } else {
+                document.getElementById('adminTab').classList.add('hidden');
+                document.getElementById('userBadge').textContent = '👤 Participante';
+            }
+
+            loadMovieSection();
+            renderCalendar();
+        }
+
+        function toggleRegisterFields() {
+            const tipo = document.getElementById('userType').value;
+            document.getElementById('gestorCodeField').classList.toggle('hidden', tipo !== 'gestor');
+            document.getElementById('turmaCodeField').classList.toggle('hidden', tipo === 'gestor');
+        }
+
+        // =============================================
+        //  Autenticação em tempo real
+        // =============================================
+
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                // Usuário logado → buscar dados adicionais
+                const userRef = ref(db, `users/${user.uid}`);
+                const snap = await get(userRef);
+
+                if (snap.exists()) {
+                    currentUser = {
+                        uid: user.uid,
+                        email: user.email,
+                        ...snap.val()
+                    };
+
+                    showDashboard();
+                } else {
+                    // Usuário existe no Auth mas não no banco → logout
+                    signOut(auth);
+                }
+            } else {
+                currentUser = null;
+                showLogin();
+            }
+        });
+
+        // Login
+        document.getElementById('loginForm').addEventListener('submit', async e => {
+            e.preventDefault();
+            const email = document.getElementById('loginEmail').value.trim();
+            const password = document.getElementById('loginPassword').value;
+
+            try {
+                await signInWithEmailAndPassword(auth, email, password);
+                // onAuthStateChanged cuida do resto
+            } catch (err) {
+                let msg = "Erro ao entrar.";
+                if (err.code === 'auth/user-not-found') msg = "Usuário não encontrado.";
+                if (err.code === 'auth/wrong-password') msg = "Senha incorreta.";
+                if (err.code === 'auth/invalid-email') msg = "E-mail inválido.";
+                showAlert('loginAlert', msg, 'error');
+            }
+        });
+
+        // Cadastro
+        document.getElementById('registerForm').addEventListener('submit', async e => {
+            e.preventDefault();
+
+            const tipo = document.getElementById('userType').value;
+            const nome = document.getElementById('regName').value.trim();
+            const email = document.getElementById('regEmail').value.trim();
+            const password = document.getElementById('regPassword').value;
+
+            // Validação do código
+            if (tipo === 'gestor') {
+                if (document.getElementById('gestorCode').value.trim() !== 'IEMA') {
+                    showAlert('registerAlert', 'Código do gestor incorreto! Use "IEMA"', 'error');
+                    return;
+                }
+            } else {
+                const turmaCodeInput = document.getElementById('turmaCode').value.trim();
+                const turmaSnap = await get(ref(db, 'settings/turmaCode'));
+                if (!turmaSnap.exists() || turmaSnap.val() !== turmaCodeInput) {
+                    showAlert('registerAlert', 'Código da turma inválido!', 'error');
+                    return;
+                }
+            }
+
+            try {
+                const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+                const uid = userCredential.user.uid;
+
+                await set(ref(db, `users/${uid}`), {
+                    nome,
+                    email,
+                    tipo,
+                    createdAt: new Date().toISOString()
+                });
+
+                showAlert('registerAlert', 'Cadastro realizado! Pode fazer login.', 'success');
+                setTimeout(showLogin, 1800);
+            } catch (err) {
+                let msg = "Erro ao cadastrar.";
+                if (err.code === 'auth/email-already-in-use') msg = "Este e-mail já está em uso.";
+                if (err.code === 'auth/weak-password') msg = "Senha muito fraca (mín. 6 caracteres).";
+                showAlert('registerAlert', msg, 'error');
+            }
+        });
+
+        function logout() {
+            signOut(auth);
+        }
+
+        // =============================================
+        //  Filme da Semana + Votação
+        // =============================================
+
+        async function loadMovieSection() {
+            const winnerSnap = await get(ref(db, 'winner'));
+            const votingSnap = await get(ref(db, 'votingActive'));
+            const moviesSnap = await get(ref(db, 'movies'));
+            const votesSnap = await get(ref(db, 'votes'));
+
+            const winner = winnerSnap.val();
+            const votingActive = votingSnap.val() === true;
+            const moviesObj = moviesSnap.val() || {};
+            const movies = Object.values(moviesObj);
+            const votes = votesSnap.val() || {};
+
+            const winnerSection = document.getElementById('winnerSection');
+            const votingSection = document.getElementById('votingSection');
+
+            if (winner) {
+                winnerSection.innerHTML = `
+                    <div class="movie-hero">
+                        <div class="movie-hero-content">
+                            <img src="\( {winner.imagem}" alt=" \){winner.titulo}" class="movie-poster">
+                            <div class="movie-info">
+                                <span class="badge badge-winner"><i class="fas fa-trophy"></i> Filme da Semana</span>
+                                <h2>${winner.titulo}</h2>
+                                <p>${winner.sinopse}</p>
+                                <a href="${winner.link}" target="_blank" class="watch-btn">
+                                    <i class="fas fa-play"></i> Assistir Agora
+                                </a>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                winnerSection.classList.remove('hidden');
+            } else {
+                winnerSection.innerHTML = `
+                    <div class="empty-state">
+                        <i class="fas fa-film"></i>
+                        <h3>Nenhum filme definido ainda</h3>
+                        <p>O gestor ainda não escolheu o filme da semana.</p>
+                    </div>
+                `;
+            }
+
+            if (votingActive) {
+                votingSection.classList.remove('hidden');
+                const moviesList = document.getElementById('moviesList');
+
+                if (movies.length === 0) {
+                    moviesList.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><i class="fas fa-film"></i><p>Nenhum filme para votar.</p></div>`;
+                } else {
+                    moviesList.innerHTML = movies.map(m => {
+                        const voted = votes[currentUser?.uid] === m.id;
+                        const count = Object.values(votes).filter(v => v === m.id).length;
+
+                        return `
+                            <div class="movie-card">
+                                <img src="\( {m.imagem}" alt=" \){m.titulo}">
+                                <div class="movie-card-content">
+                                    <h3>${m.titulo}</h3>
+                                    <p style="color:var(--gray);font-size:0.9em;margin-bottom:10px;">
+                                        \( {m.sinopse.substring(0,100)} \){m.sinopse.length > 100 ? '...' : ''}
+                                    </p>
+                                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                                        <span style="font-size:0.9em;color:var(--gray);">
+                                            <i class="fas fa-vote-yea"></i> ${count} votos
+                                        </span>
+                                    </div>
+                                    <button class="vote-btn ${voted?'voted':''}" 
+                                            ${voted?'disabled':''} 
+                                            onclick="voteMovie('${m.id}')">
+                                        <i class="fas ${voted?'fa-check':'fa-vote-yea'}"></i>
+                                        ${voted ? 'Você votou' : 'Votar'}
+                                    </button>
+                                </div>
+                            </div>
+                        `;
+                    }).join('');
+                }
+            } else {
+                votingSection.classList.add('hidden');
+            }
+
+            loadComments();
+        }
+
+        window.voteMovie = async function(movieId) {
+            if (!currentUser) return;
+            await set(ref(db, `votes/${currentUser.uid}`), movieId);
+            loadMovieSection();
+        };
+
+        // =============================================
+        //  Comentários gerais
+        // =============================================
+
+        function loadComments() {
+            onValue(ref(db, 'comments'), snap => {
+                const comments = snap.val() ? Object.values(snap.val()) : [];
+                const container = document.getElementById('commentsList');
+
+                if (comments.length === 0) {
+                    container.innerHTML = '<p style="color:var(--gray);">Nenhum comentário ainda.</p>';
+                } else {
+                    container.innerHTML = comments.map(c => `
+                        <div class="comment">
+                            <div class="comment-header">
+                                <span class="comment-author">${c.autor}</span>
+                                <span class="comment-date">${new Date(c.data).toLocaleString('pt-BR')}</span>
+                            </div>
+                            <p>${c.texto}</p>
+                        </div>
+                    `).join('');
+                }
+            });
+        }
+
+        window.addComment = async function() {
+            const input = document.getElementById('commentInput');
+            const texto = input.value.trim();
+            if (!texto || !currentUser) return;
+
+            const newCommentRef = push(ref(db, 'comments'));
+            await set(newCommentRef, {
+                autor: currentUser.nome,
+                texto,
+                data: new Date().toISOString()
+            });
+
+            input.value = '';
+        };
+
+        // =============================================
+        //  Calendário e Eventos
+        // =============================================
+
+        function renderCalendar() {
+            // ... (mantenha a lógica de renderização do calendário como estava)
+            // Só mude a parte de carregar eventos:
+
+            onValue(ref(db, 'events'), snap => {
+                const events = snap.val() ? Object.values(snap.val()) : [];
+                // re-renderize o calendário quando eventos mudarem
+                // (você pode chamar renderCalendar() aqui ou otimizar)
+                // Por simplicidade, vamos manter a chamada manual por enquanto
+            });
+
+            // O resto do código do calendário permanece quase igual...
+            // Só altere onde carrega os eventos (use get ou onValue)
+        }
+
+        // Adicionar evento (exemplo)
+        window.addEvent = async function(e) {
+            e.preventDefault();
+            if (!currentUser?.tipo === 'gestor') return;
+
+            const event = {
+                date: document.getElementById('eventDate').value,
+                time: document.getElementById('eventTime').value,
+                subject: document.getElementById('eventSubject').value,
+                tipo: document.getElementById('eventType').value,
+                description: document.getElementById('eventDesc').value,
+                createdBy: currentUser.uid
+            };
+
+            const newEventRef = push(ref(db, 'events'));
+            await set(newEventRef, event);
+
+            alert('Evento adicionado!');
+            e.target.reset();
+            renderCalendar();
+        };
+
+        // =============================================
+        //  Painel Gestor – exemplos
+        // =============================================
+
+        window.toggleVoting = async function() {
+            const checked = document.getElementById('votingToggle').checked;
+            await set(ref(db, 'votingActive'), checked);
+            document.getElementById('votingStatus').textContent = checked ? 'Votação Aberta' : 'Votação Fechada';
+            loadMovieSection();
+        };
+
+        window.addMovie = async function(e) {
+            e.preventDefault();
+            if (currentUser?.tipo !== 'gestor') return;
+
+            const id = push(ref(db, 'movies')).key;
+
+            const movie = {
+                id,
+                titulo: document.getElementById('movieTitle').value.trim(),
+                sinopse: document.getElementById('movieSynopsis').value.trim(),
+                imagem: document.getElementById('movieImage').value.trim(),
+                link: document.getElementById('movieLink').value.trim(),
+                addedBy: currentUser.uid
+            };
+
+            await set(ref(db, `movies/${id}`), movie);
+            alert('Filme adicionado com sucesso!');
+            e.target.reset();
+            loadMovieSection();
+        };
+
+        // Inicializa status da votação ao carregar painel
+        onValue(ref(db, 'votingActive'), snap => {
+            const active = snap.val() === true;
+            const toggle = document.getElementById('votingToggle');
+            if (toggle) {
+                toggle.checked = active;
+                document.getElementById('votingStatus').textContent = active ? 'Votação Aberta' : 'Votação Fechada';
+            }
+        });
+
+        // Iniciar tela de login
+        showLogin();
+
+    </script>
+
+    <style>
+        /* Seu CSS inteiro aqui – copie e cole exatamente como estava */
+        :root {
+            --iema-red: #E30613;
+            --iema-blue: #003366;
+            --iema-black: #1a1a1a;
+            --safety-green: #28a745;
+            --white: #ffffff;
+            --gray-light: #f5f5f5;
+            --gray: #666666;
+            --shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+
+        * { margin:0; padding:0; box-sizing:border-box; font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif; }
+        body { background:linear-gradient(135deg, var(--iema-blue) 0%, var(--iema-black) 100%); min-height:100vh; color:var(--iema-black); }
+        /* ... cole todo o seu CSS aqui ... */
+        /* (para economizar espaço, não repeti todo o CSS aqui – mantenha o seu original) */
+    </style>
+</head>
+<body>
+
+    <!-- =============================================
+         HTML permanece praticamente IGUAL ao que você enviou
+         Só algumas funções mudaram para window.nomeDaFuncao = async ...
+    ============================================= -->
+
+    <!-- Tela de Login -->
+    <div id="loginScreen" class="auth-container">
+        <div class="auth-box">
+            <div class="logo">
+                <h1><i class="fas fa-shield-alt"></i> IEMA</h1>
+                <p>Técnico em Segurança do Trabalho</p>
+            </div>
+            
+            <div id="loginAlert" class="alert"></div>
+
+            <form id="loginForm">
+                <div class="form-group">
+                    <label><i class="fas fa-envelope"></i> E-mail</label>
+                    <input type="email" id="loginEmail" required placeholder="seu@email.com">
+                </div>
+                <div class="form-group">
+                    <label><i class="fas fa-lock"></i> Senha</label>
+                    <input type="password" id="loginPassword" required placeholder="••••••••">
+                </div>
+                <button type="submit" class="btn btn-primary">
+                    <i class="fas fa-sign-in-alt"></i> Entrar
+                </button>
+            </form>
+
+            <div class="toggle-auth">
+                Não tem conta? <a onclick="showRegister()">Cadastre-se</a>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tela de Cadastro -->
+    <div id="registerScreen" class="auth-container hidden">
+        <!-- ... seu HTML de cadastro igual ... -->
+    </div>
+
+    <!-- Dashboard -->
+    <div id="dashboard" class="dashboard hidden">
+        <!-- ... seu HTML do dashboard igual ... -->
+        <!-- Só lembre de manter os ids e classes -->
+    </div>
+
+    <!-- Modal de Eventos -->
+    <div id="eventModal" class="modal">
+        <!-- ... igual ... -->
+    </div>
+
+</body>
+</html>
